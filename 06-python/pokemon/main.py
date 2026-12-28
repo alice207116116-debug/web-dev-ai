@@ -1,6 +1,13 @@
 from fastapi import FastAPI
 import sqlite3
 from pydantic import BaseModel
+from dotenv import load_dotenv
+from google import genai
+
+load_dotenv(override=True)
+client = genai.Client()
+
+MODEL = "gemini-3.5-flash-lite"
 
 app = FastAPI()
 
@@ -31,8 +38,8 @@ def read_pokemon(name_ko: str):
     pokemon = dict(row)
 
     # type 추가하기
-    cur.execute("SELECT * FROM pokemon_types WHERE pokemon_id = ?", [pokemon["id"]])
-    pokemon["type"] = []
+    cur.execute("SELECT type FROM pokemon_types WHERE pokemon_id = ?", [pokemon["id"]])
+    types = []
     for row in cur.fetchall():
         types.append(row["type"])
 
@@ -42,9 +49,9 @@ def read_pokemon(name_ko: str):
 class Pokemon(BaseModel):
     id: int
     name: str
-    name_ko: str
+    name_ko: str 
     type: str
-    attack: int
+    attack: int 
     speed: int
 
 # 추가하기 POST /pokemon
@@ -52,24 +59,24 @@ class Pokemon(BaseModel):
 def create_pokemon(pokemon: Pokemon):
     cur = conn.cursor()
     cur.execute("""
-    INSERT INTO pokemon (id, name, name_ko, type, attack, speed)
+    INSERT INTO pokemon (id, name, name_ko, attack, speed)
     VALUES(?, ?, ?, ?, ?)
     """, (pokemon.id, pokemon.name, pokemon.name_ko, pokemon.attack, pokemon.speed))
     cur.execute("""
     INSERT INTO pokemon_types (pokemon_id, type)
-    VALUES(?, ?)
+    VALUES(? , ?)
     """, (pokemon.id, pokemon.type))
     conn.commit()
     return {"message": "추가 완료", "name": pokemon.name_ko}
 
 # 수정하기 PUT /pokemon/번호
 @app.put("/pokemon/{pokemon_id}")
-def update_pokemon(pokemon.id: int, pokemon: Pokemon):
+def update_pokemon(pokemon_id: int, pokemon: Pokemon):
     cur = conn.cursor()
     cur.execute("""
-    UPDATE pokemon SET name = ?, name_ko = ?,attack = ?, speed = ?
+    UPDATE pokemon SET name = ?, name_ko = ?, attack = ?, speed = ? 
     WHERE id = ?
-    """, (pokemon.name, pokemon.name_ko, pokemon.attack, pokemon.speed, pokemon.id))
+    """, (pokemon.name, pokemon.name_ko, pokemon.attack, pokemon.speed, pokemon_id))
     # 타입 바꾸기 -> 예전 타입들은 지우고 보낸 새로운 타입으로 추가
     cur.execute("DELETE FROM pokemon_types WHERE pokemon_id = ?", [pokemon_id])
     cur.execute("INSERT INTO pokemon_types (pokemon_id, type) VALUES (?, ?)", (pokemon_id, pokemon.type))
@@ -78,8 +85,38 @@ def update_pokemon(pokemon.id: int, pokemon: Pokemon):
 
 # 삭제하기 DELETE /pokemon/번호
 @app.delete("/pokemon/{pokemon_id}")
-def delete_pokemon():
+def delete_pokemon(pokemon_id: int):
     cur = conn.cursor()
     cur.execute("DELETE FROM pokemon WHERE id = ?", [pokemon_id])
     conn.commit()
     return {"message": "삭제 완료"}
+
+class ChatRequest(BaseModel):
+    name_ko:str
+    message: str
+    interaction_id: str | None = None
+
+# 대화하기 POST /chat
+@app.post("/chat")
+def chat(request: ChatRequest):
+    cur = conn.cursor()
+    cur.execute("SELECT * FROM pokemon WHERE name_ko = ?", [request.name_ko])
+    row = cur.fetchone()
+    pokemon = dict(row)
+
+    role = f"""
+    너는 포켓몬 {pokemon["name_ko"]}야. 분류는 {pokemon["category"]}야.
+    도감 설명은 : {pokemon["description"]}
+    - 그 포켓몬이 된 것처럼 반말로 두세 문장만 말해
+    - 도감에 없는 내용은 지어내지 말고 모른다고 말해
+    """
+
+    if request.interaction_id is None:
+        answer = client.interactions.create(model=MODEL, input=request.message, 
+                                            system_instruction=role)
+
+    else:
+        answer = client.interactions.create(model=MODEL, input=request.message, 
+                                            system_instruction=role,
+                                            previous_interaction_id=request.interaction_id)
+    return {"answer": answer.output_text, "interaction_id": answer.id}
